@@ -5,19 +5,15 @@ import SwiftUI
 
 @MainActor
 final class AccountStore: ObservableObject {
-    /// 保存的账号列表，任何改动都会立即写回磁盘
-    @Published var accounts: [GitAccount] = [] {
-        didSet { save() }
-    }
-    /// 当前 ~/.gitconfig 里的身份
+    @Published private(set) var accounts: [GitAccount] = []
     @Published private(set) var globalName = ""
     @Published private(set) var globalEmail = ""
-    /// 操作成功后短暂显示的提示
     @Published private(set) var status: String?
     @Published private(set) var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     private let fileURL: URL
-    private var statusToken = UUID()
+    private let configPaths: [String]
+    private var statusTask: Task<Void, Never>?
     private var lastConfigStamp: Date?
     private var timer: Timer?
 
@@ -27,29 +23,39 @@ final class AccountStore: ObservableObject {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         fileURL = directory.appendingPathComponent("accounts.json")
 
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        configPaths = [
+            home.appendingPathComponent(".gitconfig").path,
+            home.appendingPathComponent(".config/git/config").path,
+        ]
+
         load()
         refreshCurrent()
-        // 第一次打开时，把现有的全局配置导入为第一个账号
-        if accounts.isEmpty, !globalEmail.isEmpty {
+        if accounts.isEmpty {
             importCurrent()
         }
         startWatchingConfig()
     }
 
-    // MARK: - 当前身份
+    deinit {
+        timer?.invalidate()
+        statusTask?.cancel()
+    }
 
-    /// 与全局配置完全一致（用户名 + 邮箱）的账号
+    var hasGlobalIdentity: Bool { !globalEmail.isEmpty }
+
     var currentAccount: GitAccount? {
-        guard !globalEmail.isEmpty else { return nil }
+        guard hasGlobalIdentity else { return nil }
         return accounts.first {
             $0.email.trimmed.caseInsensitiveCompare(globalEmail) == .orderedSame
                 && $0.name.trimmed == globalName
         }
     }
 
-    var menuBarTitle: String { currentAccount?.displayLabel ?? "Git" }
-
-    var menuBarIcon: String { currentAccount?.icon ?? GitAccount.defaultIcon }
+    var menuBarDisplay: (title: String, icon: String) {
+        let current = currentAccount
+        return (current?.displayLabel ?? "Git", current?.icon ?? GitAccount.defaultIcon)
+    }
 
     var globalSummary: String {
         if globalName.isEmpty && globalEmail.isEmpty { return "未配置" }
@@ -57,16 +63,16 @@ final class AccountStore: ObservableObject {
     }
 
     func refreshCurrent() {
-        globalName = GitConfig.get("user.name", scope: .global) ?? ""
-        globalEmail = GitConfig.get("user.email", scope: .global) ?? ""
+        let identity = GitConfig.globalIdentity()
+        if globalName != identity.name { globalName = identity.name }
+        if globalEmail != identity.email { globalEmail = identity.email }
     }
-
-    // MARK: - 切换
 
     func switchGlobal(to account: GitAccount) {
         do {
             try GitConfig.apply(account, scope: .global)
             refreshCurrent()
+            lastConfigStamp = configStamp()
             flash("已设为全局账号：\(account.displayLabel)")
         } catch {
             presentError(error)
@@ -83,31 +89,35 @@ final class AccountStore: ObservableObject {
         }
     }
 
-    // MARK: - 增删改
-
     @discardableResult
     func addAccount() -> GitAccount {
         let account = GitAccount(label: "新账号")
         accounts.append(account)
+        save()
         return account
     }
 
-    /// 把当前全局配置保存为一个账号
     @discardableResult
     func importCurrent() -> GitAccount? {
-        guard !globalEmail.isEmpty else { return nil }
+        guard hasGlobalIdentity else { return nil }
         if let existing = currentAccount { return existing }
         let account = GitAccount(label: "当前账号", name: globalName, email: globalEmail)
         accounts.append(account)
+        save()
         return account
     }
 
     func delete(ids: Set<GitAccount.ID>) {
+        let previousCount = accounts.count
         accounts.removeAll { ids.contains($0.id) }
+        if accounts.count != previousCount {
+            save()
+        }
     }
 
     func move(from source: IndexSet, to destination: Int) {
         accounts.move(fromOffsets: source, toOffset: destination)
+        save()
     }
 
     func binding(for id: GitAccount.ID) -> Binding<GitAccount>? {
@@ -116,13 +126,14 @@ final class AccountStore: ObservableObject {
         return Binding(
             get: { self.accounts.first(where: { $0.id == id }) ?? fallback },
             set: { newValue in
-                guard let i = self.accounts.firstIndex(where: { $0.id == id }) else { return }
+                guard let i = self.accounts.firstIndex(where: { $0.id == id }),
+                      self.accounts[i] != newValue
+                else { return }
                 self.accounts[i] = newValue
+                self.save()
             }
         )
     }
-
-    // MARK: - 登录时启动（仅在打包成 .app 后有效）
 
     func setLaunchAtLogin(_ enabled: Bool) {
         do {
@@ -137,14 +148,15 @@ final class AccountStore: ObservableObject {
         launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 
-    // MARK: - 监听在终端里对 ~/.gitconfig 的修改
-
     private func startWatchingConfig() {
         lastConfigStamp = configStamp()
-        timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            Task { @MainActor in self.checkConfigChanged() }
+        let timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.checkConfigChanged()
+            }
         }
+        timer.tolerance = 1.0
+        self.timer = timer
     }
 
     private func checkConfigChanged() {
@@ -154,26 +166,17 @@ final class AccountStore: ObservableObject {
         refreshCurrent()
     }
 
-    /// 只比较文件修改时间，有变化才去调用 git
     private func configStamp() -> Date? {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let paths = [
-            home.appendingPathComponent(".gitconfig").path,
-            home.appendingPathComponent(".config/git/config").path,
-        ]
-        return paths
+        configPaths
             .compactMap { (try? FileManager.default.attributesOfItem(atPath: $0))?[.modificationDate] as? Date }
             .max()
     }
-
-    // MARK: - 持久化
 
     private func load() {
         guard let data = try? Data(contentsOf: fileURL) else { return }
         do {
             accounts = try JSONDecoder().decode([GitAccount].self, from: data)
         } catch {
-            // 文件损坏时先备份，避免被空列表覆盖
             let backup = fileURL.appendingPathExtension("bak")
             try? FileManager.default.removeItem(at: backup)
             try? FileManager.default.moveItem(at: fileURL, to: backup)
@@ -187,15 +190,13 @@ final class AccountStore: ObservableObject {
         try? data.write(to: fileURL, options: .atomic)
     }
 
-    // MARK: - 反馈
-
     private func flash(_ message: String) {
         status = message
-        let token = UUID()
-        statusToken = token
-        Task {
+        statusTask?.cancel()
+        statusTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 3_000_000_000)
-            if self.statusToken == token { self.status = nil }
+            guard !Task.isCancelled else { return }
+            self?.status = nil
         }
     }
 

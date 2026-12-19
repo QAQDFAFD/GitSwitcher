@@ -1,7 +1,5 @@
 import Foundation
 
-// MARK: - 执行外部命令
-
 struct ShellResult {
     let status: Int32
     let stdout: String
@@ -20,9 +18,15 @@ enum Shell {
         process.standardInput = FileHandle.nullDevice
 
         try process.run()
-        // 这里的输出都很短，先读完再等待退出即可
+        var errData = Data()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
         let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        group.wait()
         process.waitUntilExit()
 
         return ShellResult(
@@ -33,12 +37,8 @@ enum Shell {
     }
 }
 
-// MARK: - git config 读写
-
 enum ConfigScope {
-    /// ~/.gitconfig
     case global
-    /// 某个仓库的 .git/config
     case local(URL)
 
     var arguments: [String] {
@@ -53,7 +53,7 @@ enum ConfigScope {
 
 enum GitConfig {
     /// 从 Finder 启动的应用拿不到终端里的 PATH，所以按常见位置查找 git
-    static let gitPath: String? = [
+    private static let gitPath: String? = [
         "/opt/homebrew/bin/git",
         "/usr/local/bin/git",
         "/usr/bin/git",
@@ -64,21 +64,46 @@ enum GitConfig {
         return try Shell.run(gitPath, arguments)
     }
 
-    static func get(_ key: String, scope: ConfigScope) -> String? {
+    static func globalIdentity() -> (name: String, email: String) {
+        guard let result = try? git(["config", "--global", "--null", "--get-regexp", "^user\\.(name|email)$"]),
+              result.status == 0
+        else {
+            return ("", "")
+        }
+
+        var name = ""
+        var email = ""
+        for entry in result.stdout.split(separator: "\0") {
+            let parts = entry.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2 else { continue }
+            let value = String(parts[1]).trimmed
+            switch parts[0].lowercased() {
+            case "user.name":
+                name = value
+            case "user.email":
+                email = value
+            default:
+                break
+            }
+        }
+        return (name, email)
+    }
+
+    private static func get(_ key: String, scope: ConfigScope) -> String? {
         guard let result = try? git(scope.arguments + ["--get", key]), result.status == 0 else {
             return nil
         }
         return result.stdout
     }
 
-    static func set(_ key: String, _ value: String, scope: ConfigScope) throws {
+    private static func set(_ key: String, _ value: String, scope: ConfigScope) throws {
         let result = try git(scope.arguments + [key, value])
         guard result.status == 0 else {
             throw AppError.commandFailed("写入 \(key) 失败：\(result.stderr)")
         }
     }
 
-    static func unset(_ key: String, scope: ConfigScope) throws {
+    private static func unset(_ key: String, scope: ConfigScope) throws {
         let result = try git(scope.arguments + ["--unset", key])
         // 退出码 5 表示本来就没有这项配置，不算失败
         guard result.status == 0 || result.status == 5 else {
@@ -93,13 +118,11 @@ enum GitConfig {
         return result.status == 0 && result.stdout == "true"
     }
 
-    /// 把账号写入指定作用域：user.name、user.email，以及可选的 core.sshCommand
     static func apply(_ account: GitAccount, scope: ConfigScope) throws {
-        // 先把所有检查做完，避免只写进去一半
         try account.validate()
 
         let keyPath = account.sshKeyPath.trimmed
-        let expandedKey = (keyPath as NSString).expandingTildeInPath
+        let expandedKey = account.sshKeyPath.expandingTilde
         if !keyPath.isEmpty, !FileManager.default.fileExists(atPath: expandedKey) {
             throw AppError.keyNotFound(expandedKey)
         }
@@ -110,61 +133,16 @@ enum GitConfig {
         if !keyPath.isEmpty {
             try set("core.sshCommand", sshCommand(forKey: expandedKey), scope: scope)
         } else if let current = get("core.sshCommand", scope: scope), isManagedSSHCommand(current) {
-            // 只清理本工具写入的值，不动你自己配置过的 sshCommand
             try unset("core.sshCommand", scope: scope)
         }
     }
 
-    static func sshCommand(forKey path: String) -> String {
+    private static func sshCommand(forKey path: String) -> String {
         let escaped = path.replacingOccurrences(of: "'", with: "'\\''")
         return "ssh -i '\(escaped)' -o IdentitiesOnly=yes"
     }
 
-    static func isManagedSSHCommand(_ value: String) -> Bool {
+    private static func isManagedSSHCommand(_ value: String) -> Bool {
         value.hasPrefix("ssh -i ") && value.hasSuffix(" -o IdentitiesOnly=yes")
-    }
-}
-
-// MARK: - 测试 SSH 密钥对应哪个账号
-
-enum SSHTester {
-    struct Outcome {
-        let success: Bool
-        let message: String
-    }
-
-    /// 执行 ssh -T git@host，GitHub 会回复 "Hi <用户名>! You've successfully authenticated..."
-    static func test(keyPath: String, host: String) async -> Outcome {
-        let expanded = (keyPath.trimmed as NSString).expandingTildeInPath
-        let target = host.trimmed.isEmpty ? "github.com" : host.trimmed
-
-        return await Task.detached(priority: .userInitiated) { () -> Outcome in
-            do {
-                let result = try Shell.run("/usr/bin/ssh", [
-                    "-T",
-                    "-i", expanded,
-                    "-o", "IdentitiesOnly=yes",
-                    "-o", "BatchMode=yes",
-                    "-o", "StrictHostKeyChecking=accept-new",
-                    "-o", "ConnectTimeout=8",
-                    "git@\(target)",
-                ])
-                let lines = (result.stdout + "\n" + result.stderr)
-                    .split(separator: "\n")
-                    .map { String($0).trimmed }
-                    .filter { !$0.isEmpty }
-
-                // GitHub / Gitee 回复 successfully authenticated，GitLab 回复 Welcome to GitLab
-                if let line = lines.first(where: {
-                    $0.contains("successfully authenticated") || $0.contains("Welcome to GitLab")
-                }) {
-                    return Outcome(success: true, message: line)
-                }
-                let detail = lines.last ?? "没有输出（退出码 \(result.status)）"
-                return Outcome(success: false, message: "连接失败：\(detail)")
-            } catch {
-                return Outcome(success: false, message: "无法执行 ssh：\(error.localizedDescription)")
-            }
-        }.value
     }
 }

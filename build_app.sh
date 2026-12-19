@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# 编译并打包成 build/GitSwitcher.app，同时生成用于发布的 zip
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -7,12 +6,10 @@ APP_NAME="GitSwitcher"
 DISPLAY_NAME="Git 账号切换"
 BUNDLE_ID="com.local.gitswitcher"
 
-# 版本号：优先用环境变量 VERSION（自动发布时由标签传入），否则取最近的 v* 标签
 VERSION="${VERSION:-$(git describe --tags --match 'v*' --abbrev=0 2>/dev/null || true)}"
 VERSION="${VERSION#v}"
 VERSION="${VERSION:-0.0.0}"
 
-# 同时编译 Apple 芯片和 Intel 版本，合成一个通用二进制（需要安装完整的 Xcode）
 ARCHS=(--arch arm64 --arch x86_64)
 
 echo "▶ 编译 release 版本（arm64 + x86_64）…"
@@ -23,10 +20,8 @@ APP="build/${APP_NAME}.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/$APP_NAME" "$APP/Contents/MacOS/$APP_NAME"
-# 图标由 Assets/make_icon.swift 生成
 cp Assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
-# LSUIElement=true：只在菜单栏显示，不占 Dock
 cat > "$APP/Contents/Info.plist" << PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

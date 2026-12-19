@@ -2,6 +2,8 @@ import SwiftUI
 
 @main
 struct GitSwitcherApp: App {
+    static let manageWindowID = "manage"
+
     @StateObject private var store = AccountStore()
 
     var body: some Scene {
@@ -10,11 +12,12 @@ struct GitSwitcherApp: App {
             MenuContent()
                 .environmentObject(store)
         } label: {
-            MenuBarLabel(title: store.menuBarTitle, icon: store.menuBarIcon)
+            let display = store.menuBarDisplay
+            MenuBarLabel(title: display.title, icon: display.icon)
         }
         .menuBarExtraStyle(.menu)
 
-        Window("Git 账号管理", id: "manage") {
+        Window("Git 账号管理", id: Self.manageWindowID) {
             ManageView()
                 .environmentObject(store)
         }

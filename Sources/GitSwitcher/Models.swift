@@ -1,26 +1,22 @@
 import Foundation
 
-/// 一个 Git 身份：切换时写入 user.name / user.email，可选绑定一把 SSH 私钥
 struct GitAccount: Identifiable, Codable, Hashable {
     static let defaultIcon = "person.crop.circle"
+    static let defaultHost = "github.com"
 
     var id = UUID()
-    /// 列表里显示的名字，例如「公司」「个人」
     var label: String = ""
-    /// 写入 user.name
     var name: String = ""
-    /// 写入 user.email
     var email: String = ""
-    /// 可选：SSH 私钥路径。填写后切换时会写入 core.sshCommand
     var sshKeyPath: String = ""
-    /// 「测试连接」使用的主机
-    var host: String = "github.com"
-    /// 菜单栏和账号列表里显示的 SF Symbols 图标名
+    var host: String = GitAccount.defaultHost
     var icon: String = GitAccount.defaultIcon
 
     var displayLabel: String {
-        if !label.trimmed.isEmpty { return label.trimmed }
-        if !name.trimmed.isEmpty { return name.trimmed }
+        let trimmedLabel = label.trimmed
+        if !trimmedLabel.isEmpty { return trimmedLabel }
+        let trimmedName = name.trimmed
+        if !trimmedName.isEmpty { return trimmedName }
         return "未命名账号"
     }
 
@@ -35,14 +31,11 @@ struct GitAccount: Identifiable, Codable, Hashable {
     }
 }
 
-// MARK: - 兼容旧版本的 accounts.json
-
 extension GitAccount {
     enum CodingKeys: String, CodingKey {
         case id, label, name, email, sshKeyPath, host, icon
     }
 
-    /// 缺少的字段用默认值补上，旧版本保存的数据（没有 icon）才能正常读取，不会被当成损坏文件
     init(from decoder: Decoder) throws {
         self.init()
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -79,4 +72,6 @@ enum AppError: LocalizedError {
 
 extension String {
     var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var expandingTilde: String { (trimmed as NSString).expandingTildeInPath }
 }

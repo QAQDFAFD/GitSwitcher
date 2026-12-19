@@ -8,6 +8,10 @@ let package = Package(
         .executableTarget(
             name: "GitSwitcher",
             path: "Sources/GitSwitcher"
-        )
+        ),
+        .testTarget(
+            name: "GitSwitcherTests",
+            dependencies: ["GitSwitcher"]
+        ),
     ]
 )

@@ -1,13 +1,7 @@
-// 生成应用图标：Assets/AppIcon.png（1024 原图）和 Assets/AppIcon.icns
-// 用法：在项目根目录运行 swift Assets/make_icon.swift
-//
 // 图案全部用自定义形状绘制。SF Symbols 的许可不允许用在应用图标里，所以这里不用。
 import AppKit
 import SwiftUI
 
-// MARK: - 图标图案（1024 × 1024 画布）
-
-/// 一个开关：滑块是头像，表示切换身份；轨道另一侧是 Git 分支图
 struct AppIcon: View {
     private let warm = LinearGradient(
         colors: [Color(red: 1.00, green: 0.58, blue: 0.26), Color(red: 0.93, green: 0.25, blue: 0.35)],
@@ -21,14 +15,12 @@ struct AppIcon: View {
             RoundedRectangle(cornerRadius: 185, style: .continuous)
                 .fill(warm)
                 .overlay(
-                    // 上半部分加一层淡淡的高光，增加立体感
                     RoundedRectangle(cornerRadius: 185, style: .continuous)
                         .fill(LinearGradient(colors: [.white.opacity(0.22), .clear], startPoint: .top, endPoint: .center))
                 )
                 .frame(width: 824, height: 824)
                 .shadow(color: .black.opacity(0.28), radius: 14, y: 12)
 
-            // 开关轨道
             Capsule()
                 .fill(.black.opacity(0.16))
                 .overlay(Capsule().strokeBorder(.white.opacity(0.35), lineWidth: 8))
@@ -44,7 +36,6 @@ struct AppIcon: View {
                     .position(point)
             }
 
-            // 滑块：白色圆形，里面是头像
             ZStack {
                 Circle().fill(.white)
                 Avatar().fill(warm)
@@ -58,7 +49,6 @@ struct AppIcon: View {
     }
 }
 
-/// Git 分支图的连线：一条竖线，中间分出一条弯到右上角
 struct BranchGlyph: Shape {
     static let nodes = [CGPoint(x: 340, y: 612), CGPoint(x: 340, y: 412), CGPoint(x: 452, y: 448)]
 
@@ -72,17 +62,16 @@ struct BranchGlyph: Shape {
     }
 }
 
-/// 头像：圆形的头 + 半圆的肩膀（以 256 × 256 的滑块为坐标）
 struct Avatar: Shape {
     func path(in rect: CGRect) -> Path {
+        let sx = rect.width / 256
+        let sy = rect.height / 256
         var path = Path()
-        path.addEllipse(in: CGRect(x: 128 - 50, y: 52, width: 100, height: 100))
-        path.addEllipse(in: CGRect(x: 128 - 92, y: 168, width: 184, height: 150))
+        path.addEllipse(in: CGRect(x: rect.minX + 78 * sx, y: rect.minY + 52 * sy, width: 100 * sx, height: 100 * sy))
+        path.addEllipse(in: CGRect(x: rect.minX + 36 * sx, y: rect.minY + 168 * sy, width: 184 * sx, height: 150 * sy))
         return path
     }
 }
-
-// MARK: - 输出
 
 @MainActor
 func renderPNG(pixels: Int) -> Data {
@@ -94,24 +83,36 @@ func renderPNG(pixels: Int) -> Data {
     return data
 }
 
-let assets = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-let iconset = FileManager.default.temporaryDirectory.appendingPathComponent("AppIcon.iconset")
-try? FileManager.default.removeItem(at: iconset)
-try FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: true)
+func generateIcons() throws {
+    let assets = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    let iconset = FileManager.default.temporaryDirectory.appendingPathComponent("AppIcon.iconset")
+    try? FileManager.default.removeItem(at: iconset)
+    try FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: iconset) }
 
-try MainActor.assumeIsolated {
-    try renderPNG(pixels: 1024).write(to: assets.appendingPathComponent("AppIcon.png"))
-    // iconutil 需要的全部尺寸：每个尺寸都直接按矢量渲染，小图也清晰
-    for size in [16, 32, 128, 256, 512] {
-        try renderPNG(pixels: size).write(to: iconset.appendingPathComponent("icon_\(size)x\(size).png"))
-        try renderPNG(pixels: size * 2).write(to: iconset.appendingPathComponent("icon_\(size)x\(size)@2x.png"))
+    try MainActor.assumeIsolated {
+        var rendered: [Int: Data] = [:]
+        @MainActor func png(pixels: Int) -> Data {
+            if let cached = rendered[pixels] { return cached }
+            let data = renderPNG(pixels: pixels)
+            rendered[pixels] = data
+            return data
+        }
+
+        try png(pixels: 1024).write(to: assets.appendingPathComponent("AppIcon.png"))
+        for size in [16, 32, 128, 256, 512] {
+            try png(pixels: size).write(to: iconset.appendingPathComponent("icon_\(size)x\(size).png"))
+            try png(pixels: size * 2).write(to: iconset.appendingPathComponent("icon_\(size)x\(size)@2x.png"))
+        }
     }
+
+    let iconutil = Process()
+    iconutil.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
+    iconutil.arguments = ["-c", "icns", iconset.path, "-o", assets.appendingPathComponent("AppIcon.icns").path]
+    try iconutil.run()
+    iconutil.waitUntilExit()
+    guard iconutil.terminationStatus == 0 else { fatalError("iconutil 失败") }
+    print("✅ 已生成 \(assets.path)/AppIcon.png 和 AppIcon.icns")
 }
 
-let iconutil = Process()
-iconutil.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
-iconutil.arguments = ["-c", "icns", iconset.path, "-o", assets.appendingPathComponent("AppIcon.icns").path]
-try iconutil.run()
-iconutil.waitUntilExit()
-guard iconutil.terminationStatus == 0 else { fatalError("iconutil 失败") }
-print("✅ 已生成 \(assets.path)/AppIcon.png 和 AppIcon.icns")
+try generateIcons()

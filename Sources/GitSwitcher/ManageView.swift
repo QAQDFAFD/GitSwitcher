@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-// MARK: - 管理窗口
-
 @MainActor
 struct ManageView: View {
     @EnvironmentObject private var store: AccountStore
@@ -15,7 +13,7 @@ struct ManageView: View {
             Group {
                 if let id = selection, let binding = store.binding(for: id) {
                     AccountEditor(account: binding)
-                        .id(id) // 切换账号时重置编辑器内部状态
+                        .id(id)
                 } else {
                     VStack(spacing: 10) {
                         Image(systemName: "person.crop.circle.badge.plus")
@@ -34,7 +32,6 @@ struct ManageView: View {
         .overlay(alignment: .bottom) { statusBanner }
         .animation(.easeInOut(duration: 0.2), value: store.status)
         .onAppear {
-            // 管理窗口打开时显示 Dock 图标，方便切换和输入
             NSApp.setActivationPolicy(.regular)
             NSApp.activate(ignoringOtherApps: true)
             store.refreshCurrent()
@@ -48,10 +45,16 @@ struct ManageView: View {
     }
 
     private var sidebar: some View {
-        List(selection: $selection) {
+        let currentID = store.currentAccount?.id
+        let firstID = store.accounts.first?.id
+        return List(selection: $selection) {
             ForEach(store.accounts) { account in
-                AccountRow(account: account, isCurrent: account.id == store.currentAccount?.id)
-                    .background(ListFocusRefuser())
+                AccountRow(account: account, isCurrent: account.id == currentID)
+                    .background {
+                        if account.id == firstID {
+                            ListFocusRefuser()
+                        }
+                    }
             }
             .onMove { store.move(from: $0, to: $1) }
         }
@@ -88,7 +91,7 @@ struct ManageView: View {
                 .font(.callout)
                 .lineLimit(2)
                 .textSelection(.enabled)
-            if !store.globalEmail.isEmpty && store.currentAccount == nil {
+            if store.hasGlobalIdentity && store.currentAccount == nil {
                 Button("保存为新账号") {
                     selection = store.importCurrent()?.id
                 }
@@ -112,8 +115,6 @@ struct ManageView: View {
         }
     }
 }
-
-// MARK: - 列表行
 
 struct AccountRow: View {
     let account: GitAccount
@@ -149,7 +150,6 @@ private struct ListFocusRefuser: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { Probe() }
     func updateNSView(_ nsView: NSView, context: Context) {}
 
-    /// SwiftUI 的 List 底层是 NSTableView，行视图加进窗口后顺着父视图找到它
     private final class Probe: NSView {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -161,8 +161,6 @@ private struct ListFocusRefuser: NSViewRepresentable {
         }
     }
 }
-
-// MARK: - 编辑器
 
 @MainActor
 struct AccountEditor: View {
@@ -189,7 +187,7 @@ struct AccountEditor: View {
                     TextField("私钥路径", text: $account.sshKeyPath, prompt: Text("可选，如 ~/.ssh/id_ed25519_work"))
                     Button("选择…", action: pickKey)
                 }
-                TextField("测试主机", text: $account.host, prompt: Text("github.com"))
+                TextField("测试主机", text: $account.host, prompt: Text(GitAccount.defaultHost))
                 HStack {
                     Button("复制公钥", action: copyPublicKey)
                     Button(testing ? "正在测试…" : "测试连接", action: runTest)
@@ -216,7 +214,6 @@ struct AccountEditor: View {
 
             Section {
                 LabeledContent("应用账号") {
-                    // 点按钮本身设为全局账号，点右侧箭头才出现「应用到仓库…」
                     Menu("设为全局账号") {
                         Button("应用到仓库…", action: pickRepository)
                     } primaryAction: {
@@ -249,7 +246,7 @@ struct AccountEditor: View {
     }
 
     private func copyPublicKey() {
-        let path = (account.sshKeyPath.trimmed as NSString).expandingTildeInPath + ".pub"
+        let path = account.sshKeyPath.expandingTilde + ".pub"
         guard let key = try? String(contentsOfFile: path, encoding: .utf8) else {
             sshFeedback = SSHTester.Outcome(success: false, message: "读取公钥失败：找不到 \(path)")
             return

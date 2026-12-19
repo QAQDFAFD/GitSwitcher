@@ -1,11 +1,8 @@
 import SwiftUI
 
-// MARK: - 可选图标
-
 enum AccountIcons {
-    /// 都是 macOS 13 自带的 SF Symbols，每行 6 个
     static let choices = [
-        "person.crop.circle", "person.fill", "person.2.fill", "briefcase.fill", "building.2.fill", "house.fill",
+        GitAccount.defaultIcon, "person.fill", "person.2.fill", "briefcase.fill", "building.2.fill", "house.fill",
         "laptopcomputer", "desktopcomputer", "terminal.fill", "chevron.left.forwardslash.chevron.right", "hammer.fill", "wrench.and.screwdriver.fill",
         "graduationcap.fill", "book.fill", "paintbrush.fill", "gamecontroller.fill", "cup.and.saucer.fill", "music.note",
         "globe", "cloud.fill", "key.fill", "lock.fill", "flag.fill", "crown.fill",
@@ -14,9 +11,6 @@ enum AccountIcons {
     ]
 }
 
-// MARK: - 图标选择器
-
-/// 显示当前图标的按钮，点开后在弹出框里选择
 struct IconPicker: View {
     @Binding var selection: String
     @State private var isPresented = false
@@ -35,10 +29,9 @@ struct IconPicker: View {
     }
 }
 
-/// 弹出框里的图标网格，当前图标带高亮底色
-struct IconGrid: View {
+private struct IconGrid: View {
     @Binding var selection: String
-    var onPick: () -> Void = {}
+    let onPick: () -> Void
 
     private let columns = Array(repeating: GridItem(.fixed(32), spacing: 4), count: 6)
 
